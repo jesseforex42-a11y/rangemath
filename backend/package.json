@@ -1,0 +1,16 @@
+{
+  "name": "rangemath-backend",
+  "version": "1.0.0",
+  "description": "Exact quantitative Solana CLMM LP fee-vs-IL planner and real-history CoinGecko backtester by AlphaRail Studio.",
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "author": "AlphaRail Studio",
+  "license": "MIT"
+}
