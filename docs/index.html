@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RangeMath — Solana CLMM LP Fee-vs-IL Planner &amp; 168h Backtester | AlphaRail Studio</title>
+  <meta
+    name="description"
+    content="Institutional-grade Solana CLMM LP Fee-vs-Impermanent-Loss backtester across Raydium, Orca Whirlpool, and Meteora DLMM with on-chain decoded fee tiers and 168h CoinGecko OHLCV."
+  />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230F172A'/%3E%3Cpath d='M8 22V10h5.2c2.5 0 4 1.3 4 3.4 0 1.6-.9 2.7-2.4 3.1L17.6 22h-2.8l-2.4-5H10.5v5H8zm2.5-7h2.4c1.1 0 1.8-.5 1.8-1.5s-.7-1.4-1.8-1.4h-2.4V15z' fill='%23F8FAFC'/%3E%3Crect x='20' y='9' width='2' height='14' rx='1' fill='%2310B981'/%3E%3Crect x='23.5' y='12' width='2' height='8' rx='1' fill='%2338BDF8'/%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Compact Sticky Precision Top Bar -->
+  <header class="topbar" id="top">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand" aria-label="RangeMath Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#0F172A" />
+            <path d="M6.5 16.5L10.5 11.5L13.5 14L17.5 8.5" stroke="#38BDF8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            <line x1="6" y1="8.5" x2="18" y2="8.5" stroke="#10B981" stroke-width="1.2" stroke-dasharray="2 2" />
+            <line x1="6" y1="16.5" x2="18" y2="16.5" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2 2" />
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">RangeMath</span>
+          <span class="brand-studio">AlphaRail Studio</span>
+        </span>
+      </a>
+
+      <nav class="top-nav-links" aria-label="Workstation Sections">
+        <a href="#pool-matrix" class="nav-link">Pool Matrix</a>
+        <a href="#backtester" class="nav-link">168h Backtester</a>
+        <a href="#range-presets" class="nav-link">Range Presets</a>
+        <a href="#onchain-log" class="nav-link">On-Chain Log</a>
+      </nav>
+
+      <div class="topbar-meta">
+        <div class="status-pill" id="live-status-pill" title="Live Solana RPC &amp; CoinGecko API status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-label-desktop">Solana Mainnet + Devnet · Live</span>
+          <span class="status-label-mobile">Live</span>
+          <span class="mono status-latency" id="top-latency">—ms</span>
+        </div>
+        <span class="cg-attribution-badge">Data powered by CoinGecko API</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workstation-main">
+    <!-- Focused Workstation Header & Token Pair Selector Strip -->
+    <section class="container hero-strip">
+      <div class="hero-copy-row">
+        <div class="hero-heading-col">
+          <div class="eyebrow-pill">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>SOLANA CLMM QUANT WORKSTATION · 168H REAL HISTORY</span>
+          </div>
+          <h1 class="hero-title">
+            Real CLMM LP math — before impermanent loss eats your fees.
+          </h1>
+          <p class="hero-subtitle">
+            Cross-DEX fee verification from raw Solana account bytes paired with honest 168-hour CoinGecko OHLCV simulation across Orca Whirlpool, Raydium CLMM, and Meteora DLMM.
+          </p>
+        </div>
+
+        <div class="hero-summary-chip" id="hero-active-pool-chip">
+          <span class="chip-kicker">Active Simulation Target</span>
+          <span class="chip-value mono" id="hero-target-label">SOL / USDC · Orca 0.04%</span>
+          <span class="chip-sub mono" id="hero-target-sub">LP Net 0.0348% · 13% protocol cut</span>
+        </div>
+      </div>
+
+      <!-- Token Pills + Live Search Bar -->
+      <div class="bezel-shell selector-bezel">
+        <div class="bezel-core selector-bar">
+          <div class="token-pills-group" role="tablist" aria-label="Featured Solana Tokens">
+            <!-- Populated dynamically by app.js from config.js -->
+          </div>
+
+          <div class="search-box-wrap">
+            <label for="token-search-input" class="sr-only">Search any Solana token or paste mint address</label>
+            <span class="search-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                <circle cx="11" cy="11" r="7.5" />
+                <path d="M20 20l-4-4" stroke-linecap="round" />
+              </svg>
+            </span>
+            <input
+              id="token-search-input"
+              type="search"
+              class="search-input"
+              placeholder="Search Solana token or paste mint..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" id="search-clear-btn" class="search-clear-btn hidden" aria-label="Clear search">
+              ×
+            </button>
+            <div id="search-dropdown" class="search-dropdown hidden" role="listbox" aria-label="Search results"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: Cross-DEX Pool Comparison Matrix -->
+    <section class="container section-block" id="pool-matrix">
+      <div class="section-header">
+        <div>
+          <span class="section-kicker">01 · CROSS-DEX LIQUIDITY &amp; ON-CHAIN FEE VERIFICATION</span>
+          <h2 class="section-title">Cross-DEX Pool Comparison Matrix</h2>
+        </div>
+        <div class="section-actions">
+          <span class="data-source-pill mono" id="matrix-source-badge">Loading pools…</span>
+          <span class="matrix-count-pill mono" id="matrix-pool-count">— pools</span>
+        </div>
+      </div>
+
+      <div class="bezel-shell">
+        <div class="bezel-core table-card">
+          <!-- Desktop Table -->
+          <div class="desktop-table-wrap">
+            <table class="matrix-table">
+              <thead>
+                <tr>
+                  <th>Pool &amp; On-Chain Program</th>
+                  <th>Verified Fee Tier &amp; LP Cut</th>
+                  <th class="num">TVL</th>
+                  <th class="num">24h Volume</th>
+                  <th class="num">Vol / TVL</th>
+                  <th class="num">Net 24h APR</th>
+                  <th class="num">Simulate</th>
+                </tr>
+              </thead>
+              <tbody id="pool-matrix-tbody">
+                <tr>
+                  <td colspan="7" class="loading-row">Fetching live Solana pools &amp; decoding on-chain fee tiers…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Mobile Card Stack (<768px) -->
+          <div class="mobile-pool-list" id="pool-matrix-mobile">
+            <div class="loading-row">Fetching live Solana pools…</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Interactive 168h CLMM Backtester & Risk Controls -->
+    <section class="container section-block" id="backtester">
+      <div class="section-header">
+        <div>
+          <span class="section-kicker">02 · CLOSED-FORM CLMM ENGINE · 168 HOURLY CANDLES</span>
+          <h2 class="section-title">Interactive 168h Fee-vs-IL Backtester</h2>
+        </div>
+        <div class="section-actions">
+          <span class="data-source-pill mono" id="backtest-ohlcv-badge">OHLCV: —</span>
+          <span class="data-source-pill mono" id="backtest-window-badge">168h Window</span>
+        </div>
+      </div>
+
+      <div class="backtester-layout">
+        <!-- Left Controls Panel (Sticky on Desktop) -->
+        <aside class="controls-column">
+          <div class="bezel-shell controls-sticky">
+            <div class="bezel-core controls-card">
+              <!-- Active Pool Header -->
+              <div class="active-pool-header">
+                <div class="active-pool-top">
+                  <span class="active-pool-name" id="ctrl-pool-name">SOL / USDC</span>
+                  <span class="dex-badge" id="ctrl-dex-badge">Orca Whirlpool</span>
+                </div>
+                <div class="active-pool-meta mono">
+                  <span id="ctrl-pool-addr" title="Pool address">Czfq3x...44zE</span>
+                  <button type="button" class="inline-copy-btn" id="copy-pool-addr-btn" title="Copy pool address">Copy</button>
+                </div>
+                <div class="onchain-bytes-strip" id="ctrl-onchain-strip">
+                  <span class="verified-chip">On-Chain Bytes</span>
+                  <span class="mono" id="ctrl-fee-Summary">0.04% gross → 0.0348% LP net</span>
+                </div>
+              </div>
+
+              <hr class="hairline-sep" />
+
+              <!-- Deposit Capital Control -->
+              <div class="control-group">
+                <div class="control-label-row">
+                  <label for="deposit-slider" class="control-label">Deposit Capital</label>
+                  <span class="control-value mono" id="deposit-readout">$10,000</span>
+                </div>
+                <input
+                  id="deposit-slider"
+                  type="range"
+                  min="1000"
+                  max="100000"
+                  step="500"
+                  value="10000"
+                  class="range-slider"
+                />
+                <div class="quick-pills-row" role="group" aria-label="Quick deposit presets">
+                  <button type="button" class="quick-pill" data-deposit="1000">$1K</button>
+                  <button type="button" class="quick-pill is-active" data-deposit="10000">$10K</button>
+                  <button type="button" class="quick-pill" data-deposit="25000">$25K</button>
+                  <button type="button" class="quick-pill" data-deposit="50000">$50K</button>
+                </div>
+              </div>
+
+              <!-- Range Mode & Width Control -->
+              <div class="control-group">
+                <div class="control-label-row">
+                  <span class="control-label">Range Strategy</span>
+                  <span class="control-value mono" id="range-readout">±15%</span>
+                </div>
+                <div class="mode-grid" role="group" aria-label="Range mode presets">
+                  <button type="button" class="mode-btn" data-mode="tight" data-range="5">Tight ±5%</button>
+                  <button type="button" class="mode-btn is-active" data-mode="balanced" data-range="15">Balanced ±15%</button>
+                  <button type="button" class="mode-btn" data-mode="wide" data-range="35">Wide ±35%</button>
+                  <button type="button" class="mode-btn" data-mode="full" data-full="true">Full Range ∞</button>
+                </div>
+
+                <div class="custom-range-row">
+                  <label for="range-pct-slider" class="sub-label">Custom Width (±%)</label>
+                  <span class="mono sub-value" id="bounds-preview-readout">$62.50 – $84.56</span>
+                </div>
+                <input
+                  id="range-pct-slider"
+                  type="range"
+                  min="2"
+                  max="60"
+                  step="1"
+                  value="15"
+                  class="range-slider"
+                />
+              </div>
+
+              <!-- Honest Risk Assumptions Drawer -->
+              <div class="assumptions-drawer">
+                <div class="drawer-header">
+                  <span class="drawer-title">Honest Risk Assumptions</span>
+                  <span class="drawer-tag">Unmasked Math</span>
+                </div>
+
+                <div class="control-group compact">
+                  <div class="control-label-row">
+                    <label for="concentration-slider" class="sub-label">Peer CLMM Dilution</label>
+                    <span class="mono sub-value" id="concentration-readout">4.0×</span>
+                  </div>
+                  <input
+                    id="concentration-slider"
+                    type="range"
+                    min="1"
+                    max="10"
+                    step="0.5"
+                    value="4"
+                    class="range-slider"
+                  />
+                </div>
+
+                <div class="control-group compact">
+                  <div class="control-label-row">
+                    <label for="rebalance-slider" class="sub-label">Rebalance / Gas Cost ($)</label>
+                    <span class="mono sub-value" id="rebalance-readout">$0</span>
+                  </div>
+                  <input
+                    id="rebalance-slider"
+                    type="range"
+                    min="0"
+                    max="50"
+                    step="1"
+                    value="0"
+                    class="range-slider"
+                  />
+                </div>
+
+                <!-- Read-only Transparent Formula Readout -->
+                <dl class="formula-readout">
+                  <div class="formula-row">
+                    <dt>Protocol Fee Cut</dt>
+                    <dd class="mono" id="formula-protocol-cut">13% (LP Net 0.0348%)</dd>
+                  </div>
+                  <div class="formula-row">
+                    <dt>Concentration Multiplier</dt>
+                    <dd class="mono" id="formula-conc-mult">13.74× (cap 20×)</dd>
+                  </div>
+                  <div class="formula-row">
+                    <dt>Effective Pool Share</dt>
+                    <dd class="mono" id="formula-pool-share">0.2389%</dd>
+                  </div>
+                  <div class="formula-row">
+                    <dt>Breakeven Daily Vol/TVL</dt>
+                    <dd class="mono" id="formula-breakeven">14.78× vs 9.17× obs</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Visual Analytics Column -->
+        <div class="analytics-column">
+          <!-- Headline Verdict Banner -->
+          <div class="verdict-banner is-negative" id="verdict-banner" role="status" aria-live="polite">
+            <div class="verdict-left">
+              <span class="verdict-pill" id="verdict-pill">IL DOMINATED — NEGATIVE VS HODL</span>
+              <p class="verdict-desc" id="verdict-desc">
+                Over the last 168 real CoinGecko hourly candles, concentrated impermanent loss exceeded net LP fee income.
+              </p>
+            </div>
+            <div class="verdict-right">
+              <span class="verdict-kicker">Net vs 50/50 HODL</span>
+              <span class="verdict-number mono" id="verdict-net-number">-$203.65</span>
+              <span class="verdict-pct mono" id="verdict-net-pct">-2.23%</span>
+            </div>
+          </div>
+
+          <!-- 4 Tabular KPI Cards -->
+          <div class="kpi-grid">
+            <div class="bezel-shell kpi-bezel">
+              <div class="bezel-core kpi-card">
+                <span class="kpi-label">Net vs 50/50 HODL</span>
+                <span class="kpi-value mono" id="kpi-net-hodl">-$203.65</span>
+                <span class="kpi-sub mono" id="kpi-net-hodl-sub">-2.23% vs HODL ($9,147.89)</span>
+              </div>
+            </div>
+
+            <div class="bezel-shell kpi-bezel">
+              <div class="bezel-core kpi-card">
+                <span class="kpi-label">7d Fee Income (LP Net)</span>
+                <span class="kpi-value mono is-positive" id="kpi-fees">+$411.12</span>
+                <span class="kpi-sub mono" id="kpi-fees-sub">After 13% protocol cut</span>
+              </div>
+            </div>
+
+            <div class="bezel-shell kpi-bezel">
+              <div class="bezel-core kpi-card">
+                <span class="kpi-label">Concentrated IL</span>
+                <span class="kpi-value mono is-negative" id="kpi-il">-$614.77</span>
+                <span class="kpi-sub mono" id="kpi-il-sub">-6.72% inventory drag</span>
+              </div>
+            </div>
+
+            <div class="bezel-shell kpi-bezel">
+              <div class="bezel-core kpi-card">
+                <span class="kpi-label">Time In-Range &amp; Vol</span>
+                <span class="kpi-value mono" id="kpi-inrange">49.8%</span>
+                <span class="kpi-sub mono" id="kpi-vol-sub">77h OOR · 122.4% ann. vol</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart A: 168h Real CoinGecko Price vs Active [P_min, P_max] Band -->
+          <div class="bezel-shell chart-bezel">
+            <div class="bezel-core chart-card">
+              <div class="chart-header">
+                <div>
+                  <h3 class="chart-title">Chart A · 168h Spot Price vs Active [P<sub>min</sub>, P<sub>max</sub>] Range Band</h3>
+                  <p class="chart-sub mono" id="chart-a-sub">Real CoinGecko hourly closes · Rose zones indicate out-of-range hours (0 fee accrual)</p>
+                </div>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="swatch swatch-ink"></span>Spot Price</span>
+                  <span class="legend-item"><span class="swatch swatch-band"></span>In-Range Band</span>
+                  <span class="legend-item"><span class="swatch swatch-oor"></span>Out-of-Range</span>
+                </div>
+              </div>
+              <div class="svg-chart-wrap" id="chart-a-wrap">
+                <svg id="chart-a-svg" viewBox="0 0 760 228" preserveAspectRatio="xMidYMid meet" role="img" aria-label="168 hour price vs active range chart"></svg>
+                <div class="chart-tooltip hidden" id="chart-a-tooltip"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart B: Equity Curve: LP Total Value vs 50/50 HODL vs Cumulative Fees -->
+          <div class="bezel-shell chart-bezel">
+            <div class="bezel-core chart-card">
+              <div class="chart-header">
+                <div>
+                  <h3 class="chart-title">Chart B · Equity Curve: LP Total Value vs 50/50 HODL vs Cumulative Fees</h3>
+                  <p class="chart-sub mono" id="chart-b-sub">Hourly inventory mark-to-market + LP net fee accrual vs 50/50 buy-and-hold</p>
+                </div>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="swatch swatch-lp"></span>LP Total ($)</span>
+                  <span class="legend-item"><span class="swatch swatch-hodl"></span>50/50 HODL ($)</span>
+                  <span class="legend-item"><span class="swatch swatch-fee"></span>Cum. Fees (Right)</span>
+                </div>
+              </div>
+              <div class="svg-chart-wrap" id="chart-b-wrap">
+                <svg id="chart-b-svg" viewBox="0 0 760 228" preserveAspectRatio="xMidYMid meet" role="img" aria-label="LP Total Value vs 50/50 HODL and cumulative fees chart"></svg>
+                <div class="chart-tooltip hidden" id="chart-b-tooltip"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: 4-Preset Side-by-Side Strategy Comparison -->
+    <section class="container section-block" id="range-presets">
+      <div class="section-header">
+        <div>
+          <span class="section-kicker">03 · SAME 168 CANDLES · RANGE WIDTH SENSITIVITY</span>
+          <h2 class="section-title">4-Preset Side-by-Side Strategy Comparison</h2>
+        </div>
+        <div class="section-actions">
+          <span class="section-hint">Click any preset card to snap the backtester to that range</span>
+        </div>
+      </div>
+
+      <div class="presets-grid" id="presets-grid">
+        <!-- Populated dynamically from API rangePresets -->
+      </div>
+    </section>
+
+    <!-- Section 4: Verifiable Audit Exports & Solana Devnet On-Chain Decision Log -->
+    <section class="container section-block" id="onchain-log">
+      <div class="section-header">
+        <div>
+          <span class="section-kicker">04 · AUDITABILITY &amp; SOLANA SPL MEMO V2 ATTESTATION</span>
+          <h2 class="section-title">Verifiable Audit Exports &amp; On-Chain Decision Log</h2>
+        </div>
+      </div>
+
+      <div class="audit-grid">
+        <!-- Export Card -->
+        <div class="bezel-shell">
+          <div class="bezel-core audit-card">
+            <div class="audit-card-head">
+              <div>
+                <h3 class="audit-title">168-Hour Quantitative Math Audit</h3>
+                <p class="audit-desc">
+                  Download every single hourly candle's exact price, in-range fraction, inventory mark-to-market, LP net fees, impermanent loss, and net-vs-HODL delta for independent spreadsheet verification.
+                </p>
+              </div>
+              <span class="mono audit-badge" id="audit-candle-count">168 candles</span>
+            </div>
+
+            <div class="audit-preview-box mono" id="audit-csv-preview">
+              timestampIso,price,inRange,lpInventoryUsd,hodlUsd,cumulativeFeesUsd,ilUsd,netVsHodlUsd
+            </div>
+
+            <div class="audit-actions">
+              <button type="button" class="btn-primary-island" id="export-csv-btn">
+                <span>Export 168h Math Audit CSV</span>
+                <span class="btn-circle-icon" aria-hidden="true">↓</span>
+              </button>
+              <button type="button" class="btn-secondary-pill" id="copy-json-btn">
+                Copy JSON Proof
+              </button>
+            </div>
+            <p class="action-feedback mono" id="export-feedback" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <!-- Solana Devnet SPL Memo v2 Card -->
+        <div class="bezel-shell">
+          <div class="bezel-core audit-card">
+            <div class="audit-card-head">
+              <div>
+                <h3 class="audit-title">Record LP Plan on Solana Devnet (SPL Memo v2)</h3>
+                <p class="audit-desc">
+                  Commit your planned price bounds and expected Fee-vs-IL profile into a deterministic unsigned Solana Devnet transaction via <code class="mono">POST /api/solana/attest-plan</code>.
+                </p>
+              </div>
+              <span class="verified-chip">MemoSq4g…fcHr</span>
+            </div>
+
+            <div class="memo-payload-block">
+              <span class="memo-label">Deterministic SPL Memo Payload</span>
+              <code class="memo-code mono" id="memo-payload-preview">RangeMath|SOL/USDC|Orca|RNG:62.4979-84.5560|FEE:$411.12|IL:$-614.77|NET:$-203.65</code>
+            </div>
+
+            <div class="audit-actions">
+              <button type="button" class="btn-primary-island" id="inspect-memo-tx-btn">
+                <span>Generate &amp; Inspect Base64 SPL Memo Tx (No Wallet Needed)</span>
+                <span class="btn-circle-icon" aria-hidden="true">↗</span>
+              </button>
+              <button type="button" class="btn-secondary-pill" id="sign-wallet-btn">
+                Sign with Phantom / Solflare
+              </button>
+            </div>
+
+            <div class="tx-inspector hidden" id="tx-inspector-box">
+              <div class="tx-meta-grid mono" id="tx-meta-grid"></div>
+              <div class="tx-base64-wrap">
+                <div class="tx-base64-header">
+                  <span>Unsigned Base64 Transaction</span>
+                  <button type="button" class="inline-copy-btn" id="copy-tx-base64-btn">Copy Base64</button>
+                </div>
+                <pre class="tx-base64-code mono" id="tx-base64-output"></pre>
+              </div>
+            </div>
+            <p class="action-feedback mono" id="attest-feedback" aria-live="polite"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Verification Telemetry Strip -->
+    <section class="container section-block telemetry-section">
+      <div class="bezel-shell">
+        <div class="bezel-core telemetry-strip" id="telemetry-strip">
+          <div class="telemetry-item">
+            <span class="tel-label">Solana Mainnet Slot</span>
+            <span class="tel-val mono" id="tel-mainnet-slot">—</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="tel-label">Solana Devnet Blockhash</span>
+            <span class="tel-val mono" id="tel-devnet-hash">—</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="tel-label">CoinGecko Latency &amp; Cache</span>
+            <span class="tel-val mono" id="tel-cg-stats">—</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="tel-label">Backend Test Suite</span>
+            <span class="tel-val mono is-positive" id="tel-test-suite">—</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span class="footer-brand">AlphaRail Studio · RangeMath</span>
+        <span class="footer-sep">·</span>
+        <span>Solana CLMM LP Fee-vs-IL Planner &amp; 168h Real-History Backtester</span>
+      </div>
+      <div class="footer-right">
+        <span class="cg-attribution-badge">Data powered by CoinGecko API</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
