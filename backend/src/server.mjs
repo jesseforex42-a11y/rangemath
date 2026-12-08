@@ -99,6 +99,50 @@ function formatAttestMemo(body) {
   return `RangeMath|${pair}|${dex}|RNG:${minVal}-${maxVal}|FEE:$${feeVal}|IL:$${ilVal}|NET:$${netVal}`;
 }
 
+function applyOnChainToPool(pool, onChain, snapshotFallback = null) {
+  const effectiveChain =
+    onChain && onChain.feeTierPct !== null && onChain.feeTierPct !== undefined
+      ? onChain
+      : snapshotFallback && snapshotFallback.feeTierPct !== undefined
+        ? { ...snapshotFallback, ...(onChain || {}), feeTierPct: onChain?.feeTierPct ?? snapshotFallback.feeTierPct, protocolFeeSharePct: onChain?.protocolFeeSharePct ?? snapshotFallback.protocolFeeSharePct, feeTierSource: onChain?.feeTierSource ?? snapshotFallback.feeTierSource, isClmm: onChain?.isClmm ?? snapshotFallback.isClmm }
+        : onChain;
+
+  const feeTierPct =
+    effectiveChain?.feeTierPct !== null && effectiveChain?.feeTierPct !== undefined
+      ? effectiveChain.feeTierPct
+      : pool.feeTierPct;
+  const protocolFeeSharePct =
+    effectiveChain?.protocolFeeSharePct !== null &&
+    effectiveChain?.protocolFeeSharePct !== undefined
+      ? effectiveChain.protocolFeeSharePct
+      : pool.protocolFeeSharePct ?? 0;
+  const feeTierSource = effectiveChain?.feeTierSource || pool.feeTierSource;
+  const isClmm =
+    effectiveChain?.isClmm !== null && effectiveChain?.isClmm !== undefined
+      ? effectiveChain.isClmm
+      : pool.dexId !== "raydium" && pool.dexId !== "raydium-cpmm";
+
+  const lpNetFeePct = cleanRound(feeTierPct * (1 - protocolFeeSharePct / 100), 6);
+  const estimatedFeeApr24hPct =
+    pool.tvlUsd > 0
+      ? cleanRound(
+          ((pool.volume24hUsd * (lpNetFeePct / 100) * 365) / pool.tvlUsd) * 100,
+          2
+        )
+      : 0;
+
+  return {
+    ...pool,
+    feeTierPct,
+    protocolFeeSharePct,
+    lpNetFeePct,
+    feeTierSource,
+    isClmm,
+    estimatedFeeApr24hPct,
+    onChainVerification: effectiveChain || null
+  };
+}
+
 export function createRangeMathServer({
   coingecko = new CoinGeckoClient(),
   rpcProber = probeSolanaRpcs,
@@ -118,6 +162,9 @@ export function createRangeMathServer({
     rangePct,
     fullRange,
     feeTierPctOverride,
+    protocolFeeSharePctOverride,
+    isClmmOverride,
+    poolActiveConcentrationOverride,
     poolTvlUsdOverride,
     rebalanceCostUsd,
     tokenSide
@@ -134,15 +181,27 @@ export function createRangeMathServer({
         throw new ValidationError("Invalid Solana poolAddress (expected 32-byte Base58)");
       }
       const [detailsRes, ohlcvRes, tradesRes, chainRes] = await Promise.all([
-        coingecko.getPoolDetails(poolAddress).catch((e) => ({ pool: null, dataSource: "error", upstreamError: e.message })),
-        candles ? Promise.resolve(null) : coingecko.getPoolOhlcv168h(poolAddress, { token: tokenSide }),
+        coingecko
+          .getPoolDetails(poolAddress)
+          .catch((e) => ({ pool: null, dataSource: "error", upstreamError: e.message })),
+        candles
+          ? Promise.resolve(null)
+          : coingecko.getPoolOhlcv168h(poolAddress, { token: tokenSide }),
         coingecko.getPoolTrades(poolAddress).catch(() => null),
         poolVerifier(poolAddress).catch(() => null)
       ]);
 
+      const snapChain = coingecko.snapshot?.onChainByPool?.[poolAddress] || null;
+      onChainVerification =
+        chainRes && chainRes.feeTierPct !== null && chainRes.feeTierPct !== undefined
+          ? chainRes
+          : snapChain
+            ? { ...(chainRes || {}), ...snapChain }
+            : chainRes;
+
       poolInfo = detailsRes?.pool || null;
       poolDataSource = detailsRes?.dataSource || "unknown";
-      onChainVerification = chainRes;
+
       if (tradesRes) {
         recentTradesSummary = {
           tradeCount: tradesRes.tradeCount,
@@ -161,7 +220,8 @@ export function createRangeMathServer({
             dexName: onChainVerification?.dexProgramName || "Solana CLMM",
             feeTierPct: 0.25,
             feeTierSource: "dex-default",
-            tvlUsd: 1000000
+            tvlUsd: 1000000,
+            volume24hUsd: 0
           };
         }
       }
@@ -173,14 +233,54 @@ export function createRangeMathServer({
       );
     }
 
+    const resolvedIsClmm =
+      isClmmOverride !== undefined
+        ? Boolean(isClmmOverride)
+        : onChainVerification?.isClmm !== null &&
+            onChainVerification?.isClmm !== undefined
+          ? onChainVerification.isClmm
+          : poolInfo?.dexId !== "raydium" && poolInfo?.dexId !== "raydium-cpmm";
+
+    const hasOnChainFee =
+      onChainVerification?.feeTierPct !== null &&
+      onChainVerification?.feeTierPct !== undefined;
+
     const resolvedFeeTierPct =
       feeTierPctOverride !== undefined && Number.isFinite(feeTierPctOverride)
         ? feeTierPctOverride
-        : poolInfo?.feeTierPct ?? 0.25;
+        : hasOnChainFee
+          ? onChainVerification.feeTierPct
+          : poolInfo?.feeTierPct ?? 0.25;
+
     const feeTierSource =
       feeTierPctOverride !== undefined && Number.isFinite(feeTierPctOverride)
         ? "user-override"
-        : poolInfo?.feeTierSource ?? "dex-default";
+        : hasOnChainFee
+          ? onChainVerification.feeTierSource
+          : poolInfo?.feeTierSource ?? "dex-default";
+
+    const resolvedProtocolFeeSharePct =
+      protocolFeeSharePctOverride !== undefined &&
+      Number.isFinite(protocolFeeSharePctOverride)
+        ? protocolFeeSharePctOverride
+        : onChainVerification?.protocolFeeSharePct !== null &&
+            onChainVerification?.protocolFeeSharePct !== undefined
+          ? onChainVerification.protocolFeeSharePct
+          : 0;
+
+    if (poolInfo) {
+      poolInfo = applyOnChainToPool(poolInfo, onChainVerification);
+      if (feeTierPctOverride !== undefined && Number.isFinite(feeTierPctOverride)) {
+        poolInfo.feeTierPct = resolvedFeeTierPct;
+        poolInfo.feeTierSource = feeTierSource;
+      }
+      poolInfo.protocolFeeSharePct = resolvedProtocolFeeSharePct;
+      poolInfo.lpNetFeePct = cleanRound(
+        resolvedFeeTierPct * (1 - resolvedProtocolFeeSharePct / 100),
+        6
+      );
+      poolInfo.isClmm = resolvedIsClmm;
+    }
 
     const resolvedPoolTvlUsd =
       poolTvlUsdOverride !== undefined &&
@@ -199,6 +299,9 @@ export function createRangeMathServer({
       rangePct,
       fullRange,
       feeTierPct: resolvedFeeTierPct,
+      protocolFeeSharePct: resolvedProtocolFeeSharePct,
+      isClmm: resolvedIsClmm,
+      poolActiveConcentration: poolActiveConcentrationOverride,
       poolTvlUsd: resolvedPoolTvlUsd,
       rebalanceCostUsd,
       includeSeries: true
@@ -208,6 +311,9 @@ export function createRangeMathServer({
       candles,
       depositUsd,
       feeTierPct: resolvedFeeTierPct,
+      protocolFeeSharePct: resolvedProtocolFeeSharePct,
+      isClmm: resolvedIsClmm,
+      poolActiveConcentration: poolActiveConcentrationOverride,
       poolTvlUsd: resolvedPoolTvlUsd,
       rebalanceCostUsd
     });
@@ -218,6 +324,11 @@ export function createRangeMathServer({
       dataSource: ohlcvDataSource,
       poolDataSource,
       feeTierSource,
+      feeTierPct: resolvedFeeTierPct,
+      protocolFeeSharePct: resolvedProtocolFeeSharePct,
+      lpNetFeePct: backtest.config.lpNetFeePct,
+      isClmm: resolvedIsClmm,
+      poolActiveConcentration: backtest.config.poolActiveConcentration,
       pool: poolInfo,
       onChainVerification,
       recentTradesSummary,
@@ -244,7 +355,7 @@ export function createRangeMathServer({
           status: "ok",
           service: "rangemath-api",
           studio: "AlphaRail Studio",
-          version: "1.0.0",
+          version: "1.1.0",
           nodeVersion: process.version,
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
           attribution: "Market & pool data powered by CoinGecko On-Chain API",
@@ -264,7 +375,15 @@ export function createRangeMathServer({
           quantEngine: {
             model: "Closed-form CLMM (Uniswap v3 / Raydium CLMM / Orca Whirlpool / Meteora DLMM)",
             concentrationCapMax: 20,
-            honestyGuarantee: "Negative Net-vs-HODL and IL_DOMINATED_NEGATIVE verdicts are never masked"
+            defaultClmmPeerConcentration: 4.0,
+            onChainFeeDecoding: [
+              "Orca Whirlpool (tickSpacing, feeRate, protocolFeeRate)",
+              "Meteora DLMM (baseFactor, binStep, protocolFeeShare)",
+              "Raydium CLMM (AmmConfig tradeFeeRate, protocolFeeRate)",
+              "Raydium AMM v4 (0.25% swap / 12% protocol)"
+            ],
+            honestyGuarantee:
+              "Negative Net-vs-HODL and IL_DOMINATED_NEGATIVE verdicts are never masked"
           },
           timestamp: new Date().toISOString()
         });
@@ -282,11 +401,19 @@ export function createRangeMathServer({
         for (const tok of FEATURED_SOLANA_TOKENS) {
           try {
             const resPools = await coingecko.getTokenPools(tok.mint);
+            const top = resPools.pools[0] || null;
+            const enrichedTop = top
+              ? applyOnChainToPool(
+                  top,
+                  null,
+                  coingecko.snapshot?.onChainByPool?.[top.poolAddress] || null
+                )
+              : null;
             featured.push({
               ...tok,
               dataSource: resPools.dataSource,
               snapshotCapturedAt: resPools.snapshotCapturedAt,
-              topPool: resPools.pools[0] || null,
+              topPool: enrichedTop,
               poolCount: resPools.pools.length
             });
           } catch (err) {
@@ -336,13 +463,13 @@ export function createRangeMathServer({
         const topAddresses = tokenPools.pools.slice(0, 20).map((p) => p.poolAddress);
         const onChainMap = await poolsBatchVerifier(topAddresses);
 
-        const enriched = tokenPools.pools.map((p) => {
-          const onChain = onChainMap.get(p.poolAddress) || null;
-          return {
-            ...p,
-            onChainVerification: onChain
-          };
-        });
+        const enriched = tokenPools.pools.map((p) =>
+          applyOnChainToPool(
+            p,
+            onChainMap.get(p.poolAddress) || null,
+            coingecko.snapshot?.onChainByPool?.[p.poolAddress] || null
+          )
+        );
 
         return sendJson(res, 200, {
           studio: "AlphaRail Studio",
@@ -375,10 +502,27 @@ export function createRangeMathServer({
         const pMax = pMaxParam !== null ? toFiniteNumber(pMaxParam, undefined) : undefined;
         const feeParam = url.searchParams.get("feeTierPct");
         const feeTierPctOverride =
-          feeParam !== null ? toFiniteNumber(feeParam, undefined, { min: 0, max: 10 }) : undefined;
+          feeParam !== null
+            ? toFiniteNumber(feeParam, undefined, { min: 0, max: 10 })
+            : undefined;
+        const protoParam = url.searchParams.get("protocolFeeSharePct");
+        const protocolFeeSharePctOverride =
+          protoParam !== null
+            ? toFiniteNumber(protoParam, undefined, { min: 0, max: 95 })
+            : undefined;
+        const concParam = url.searchParams.get("poolActiveConcentration");
+        const poolActiveConcentrationOverride =
+          concParam !== null
+            ? toFiniteNumber(concParam, undefined, { min: 1, max: 15 })
+            : undefined;
+        const isClmmParam = url.searchParams.get("isClmm");
+        const isClmmOverride =
+          isClmmParam !== null ? isClmmParam !== "false" : undefined;
         const tvlParam = url.searchParams.get("poolTvlUsd");
         const poolTvlUsdOverride =
-          tvlParam !== null ? toFiniteNumber(tvlParam, undefined, { min: 1 }) : undefined;
+          tvlParam !== null
+            ? toFiniteNumber(tvlParam, undefined, { min: 1 })
+            : undefined;
         const rebalanceCostUsd = toFiniteNumber(
           url.searchParams.get("rebalanceCostUsd"),
           0,
@@ -394,6 +538,9 @@ export function createRangeMathServer({
           rangePct,
           fullRange,
           feeTierPctOverride,
+          protocolFeeSharePctOverride,
+          isClmmOverride,
+          poolActiveConcentrationOverride,
           poolTvlUsdOverride,
           rebalanceCostUsd,
           tokenSide
@@ -416,6 +563,16 @@ export function createRangeMathServer({
           body.feeTierPct !== undefined
             ? toFiniteNumber(body.feeTierPct, undefined, { min: 0, max: 10 })
             : undefined;
+        const protocolFeeSharePctOverride =
+          body.protocolFeeSharePct !== undefined
+            ? toFiniteNumber(body.protocolFeeSharePct, undefined, { min: 0, max: 95 })
+            : undefined;
+        const poolActiveConcentrationOverride =
+          body.poolActiveConcentration !== undefined
+            ? toFiniteNumber(body.poolActiveConcentration, undefined, { min: 1, max: 15 })
+            : undefined;
+        const isClmmOverride =
+          body.isClmm !== undefined ? Boolean(body.isClmm) : undefined;
         const poolTvlUsdOverride =
           body.poolTvlUsd !== undefined
             ? toFiniteNumber(body.poolTvlUsd, undefined, { min: 1 })
@@ -435,6 +592,9 @@ export function createRangeMathServer({
           rangePct,
           fullRange,
           feeTierPctOverride,
+          protocolFeeSharePctOverride,
+          isClmmOverride,
+          poolActiveConcentrationOverride,
           poolTvlUsdOverride,
           rebalanceCostUsd,
           tokenSide

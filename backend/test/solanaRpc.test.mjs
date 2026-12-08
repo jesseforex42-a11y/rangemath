@@ -5,9 +5,15 @@ import {
   encodeBase58,
   isValidSolanaPubkey,
   buildDecisionMemoTx,
+  decodeOnChainPoolFees,
   verifySolanaPoolOnChain,
+  verifySolanaPoolsBatch,
   probeSolanaRpcs,
   SPL_MEMO_V2_PROGRAM_ID,
+  ORCA_WHIRLPOOL_PROGRAM,
+  METEORA_DLMM_PROGRAM,
+  RAYDIUM_CLMM_PROGRAM,
+  RAYDIUM_AMMV4_PROGRAM,
   ValidationError,
   clearSolanaCacheForTests
 } from "../src/solanaRpc.mjs";
@@ -125,8 +131,75 @@ test("22. Live Solana Mainnet getAccountInfo + Devnet getLatestBlockhash smoke t
 
   assert.equal(poolCheck.verifiedOnChain, true);
   assert.equal(poolCheck.dexProgramName, "Orca Whirlpool");
+  assert.equal(poolCheck.feeTierPct, 0.04);
+  assert.equal(poolCheck.protocolFeeSharePct, 13);
+  assert.equal(poolCheck.feeTierSource, "onchain-orca-whirlpool");
+  assert.equal(poolCheck.isClmm, true);
   assert.equal(probes.mainnet.ok, true);
   assert.ok(probes.mainnet.slot > 0);
   assert.equal(probes.devnet.ok, true);
   assert.ok(isValidSolanaPubkey(probes.devnet.blockhash));
+});
+
+test("22b. decodeOnChainPoolFees decodes Orca, Meteora DLMM, Raydium CLMM & AMM v4 buffers", () => {
+  const orcaBuf = Buffer.alloc(653);
+  orcaBuf.writeUInt16LE(4, 41);
+  orcaBuf.writeUInt16LE(400, 45);
+  orcaBuf.writeUInt16LE(1300, 47);
+  const orca = decodeOnChainPoolFees({ ownerProgram: ORCA_WHIRLPOOL_PROGRAM, dataBuffer: orcaBuf });
+  assert.equal(orca.feeTierPct, 0.04);
+  assert.equal(orca.protocolFeeSharePct, 13);
+  assert.equal(orca.feeTierSource, "onchain-orca-whirlpool");
+  assert.equal(orca.isClmm, true);
+
+  const metBuf = Buffer.alloc(904);
+  metBuf.writeUInt16LE(10000, 8);
+  metBuf.writeUInt16LE(1000, 32);
+  metBuf.writeUInt16LE(4, 80);
+  const met = decodeOnChainPoolFees({ ownerProgram: METEORA_DLMM_PROGRAM, dataBuffer: metBuf });
+  assert.equal(met.feeTierPct, 0.04);
+  assert.equal(met.protocolFeeSharePct, 10);
+  assert.equal(met.feeTierSource, "onchain-meteora-dlmm");
+  assert.equal(met.isClmm, true);
+
+  const rayPool = Buffer.alloc(1544);
+  const rayCfg = Buffer.alloc(117);
+  rayCfg.writeUInt32LE(120000, 43);
+  rayCfg.writeUInt32LE(400, 47);
+  rayCfg.writeUInt16LE(1, 51);
+  rayCfg.writeUInt32LE(40000, 53);
+  const ray = decodeOnChainPoolFees({
+    ownerProgram: RAYDIUM_CLMM_PROGRAM,
+    dataBuffer: rayPool,
+    ammConfigBuffer: rayCfg
+  });
+  assert.equal(ray.feeTierPct, 0.04);
+  assert.equal(ray.protocolFeeSharePct, 12);
+  assert.equal(ray.feeTierSource, "onchain-raydium-clmm");
+  assert.equal(ray.isClmm, true);
+
+  const ammv4 = decodeOnChainPoolFees({ ownerProgram: RAYDIUM_AMMV4_PROGRAM });
+  assert.equal(ammv4.feeTierPct, 0.25);
+  assert.equal(ammv4.protocolFeeSharePct, 12);
+  assert.equal(ammv4.isClmm, false);
+});
+
+test("22c. Live Mainnet batch decoding verifies Orca 0.04%/13%, Meteora 0.04%/10%, Raydium CLMM 0.04%/12%", async () => {
+  clearSolanaCacheForTests();
+  const map = await verifySolanaPoolsBatch([
+    ORCA_SOL_USDC,
+    "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+    RAYDIUM_CLMM_SOL_USDC
+  ]);
+  const orca = map.get(ORCA_SOL_USDC);
+  const met = map.get("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
+  const ray = map.get(RAYDIUM_CLMM_SOL_USDC);
+
+  assert.equal(orca.feeTierPct, 0.04);
+  assert.equal(orca.protocolFeeSharePct, 13);
+  assert.equal(met.feeTierPct, 0.04);
+  assert.equal(met.protocolFeeSharePct, 10);
+  assert.equal(ray.feeTierPct, 0.04);
+  assert.equal(ray.protocolFeeSharePct, 12);
+  assert.equal(ray.feeTierSource, "onchain-raydium-clmm");
 });

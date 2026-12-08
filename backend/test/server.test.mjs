@@ -102,7 +102,12 @@ async function startEphemeralServer() {
       verifiedOnChain: true,
       ownerProgram: "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
       dexProgramName: "Orca Whirlpool",
-      concentrated: true
+      concentrated: true,
+      isClmm: true,
+      feeTierPct: 0.04,
+      protocolFeeSharePct: 13,
+      lpNetFeePct: 0.0348,
+      feeTierSource: "onchain-orca-whirlpool"
     }),
     poolsBatchVerifier: async (addrs) =>
       new Map(
@@ -111,7 +116,12 @@ async function startEphemeralServer() {
           {
             poolAddress: a,
             verifiedOnChain: true,
-            dexProgramName: "Orca Whirlpool"
+            dexProgramName: "Orca Whirlpool",
+            isClmm: true,
+            feeTierPct: 0.04,
+            protocolFeeSharePct: 13,
+            lpNetFeePct: 0.0348,
+            feeTierSource: "onchain-orca-whirlpool"
           }
         ])
       ),
@@ -155,6 +165,9 @@ test("24. GET /api/token/:mint/pools validates mint and returns cross-DEX pools"
     const json = await ok.json();
     assert.equal(json.poolCount, 1);
     assert.equal(json.pools[0].onChainVerification.dexProgramName, "Orca Whirlpool");
+    assert.equal(json.pools[0].feeTierPct, 0.04);
+    assert.equal(json.pools[0].protocolFeeSharePct, 13);
+    assert.equal(json.pools[0].feeTierSource, "onchain-orca-whirlpool");
   } finally {
     server.close();
   }
@@ -168,6 +181,10 @@ test("25. GET /api/pool/:pool/backtest returns 4 range presets + CSV audit rows"
     );
     assert.equal(res.status, 200);
     const json = await res.json();
+    assert.equal(json.feeTierPct, 0.04);
+    assert.equal(json.protocolFeeSharePct, 13);
+    assert.equal(json.feeTierSource, "onchain-orca-whirlpool");
+    assert.equal(json.poolActiveConcentration, 4);
     assert.equal(json.backtest.series.length, 48);
     assert.equal(json.rangePresets.length, 4);
     assert.equal(json.csvAuditRows.length, 48);

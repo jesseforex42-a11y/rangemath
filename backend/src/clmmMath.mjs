@@ -7,15 +7,10 @@
  */
 
 export const MAX_CONCENTRATION_CAP = 20;
+export const DEFAULT_CLMM_PEER_CONCENTRATION = 4.0;
 const HOURS_PER_YEAR = 24 * 365;
 const EPSILON = 1e-11;
 
-/**
- * Round to fixed decimals without returning -0.
- * @param {number} n
- * @param {number} [decimals=6]
- * @returns {number}
- */
 export function cleanRound(n, decimals = 6) {
   if (!Number.isFinite(n)) return 0;
   const factor = 10 ** decimals;
@@ -26,14 +21,6 @@ export function cleanRound(n, decimals = 6) {
 /**
  * Compute exact initial token split (x0, y0), liquidity L, and capital concentration multiplier M
  * for a concentrated liquidity position or full-range position at entry price p0.
- *
- * @param {{
- *   depositUsd: number,
- *   p0: number,
- *   pMin?: number,
- *   pMax?: number,
- *   fullRange?: boolean
- * }} params
  */
 export function computeInitialPosition({ depositUsd, p0, pMin, pMax, fullRange = false }) {
   if (!Number.isFinite(depositUsd) || depositUsd <= 0) {
@@ -78,17 +65,14 @@ export function computeInitialPosition({ depositUsd, p0, pMin, pMax, fullRange =
   let y0;
 
   if (p0 <= pMin) {
-    // Entirely below range -> 100% base token
     x0 = depositUsd / p0;
     y0 = 0;
     L = x0 / (1 / sqrtPa - 1 / sqrtPb);
   } else if (p0 >= pMax) {
-    // Entirely above range -> 100% quote USD
     x0 = 0;
     y0 = depositUsd;
     L = y0 / (sqrtPb - sqrtPa);
   } else {
-    // Active in-range position: x0 * p0 + y0 = depositUsd
     const denom = 2 * sqrtP0 - p0 / sqrtPb - sqrtPa;
     L = depositUsd / denom;
     x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
@@ -96,7 +80,6 @@ export function computeInitialPosition({ depositUsd, p0, pMin, pMax, fullRange =
   }
 
   const concentrationMultiplier = lFull > 0 ? L / lFull : 1;
-  // Cap effective fee-capture concentration honestly so ultra-tight ranges do not claim impossible pool share.
   const concentrationCap = Math.min(concentrationMultiplier, MAX_CONCENTRATION_CAP);
 
   return {
@@ -118,16 +101,6 @@ export function computeInitialPosition({ depositUsd, p0, pMin, pMax, fullRange =
 
 /**
  * Evaluate exact CLMM inventory, HODL value, and Impermanent Loss at any price Pt.
- *
- * @param {{
- *   L: number,
- *   x0: number,
- *   y0: number,
- *   pMin: number,
- *   pMax: number,
- *   fullRange?: boolean,
- *   price: number
- * }} params
  */
 export function evaluatePositionAtPrice({ L, x0, y0, pMin, pMax, fullRange = false, price }) {
   if (!Number.isFinite(price) || price <= 0) {
@@ -160,7 +133,6 @@ export function evaluatePositionAtPrice({ L, x0, y0, pMin, pMax, fullRange = fal
   const lpInventoryValue = xt * price + yt;
   const hodlValue = x0 * price + y0;
   const rawIl = lpInventoryValue - hodlValue;
-  // IL is mathematically <= 0 for any p0 in [pMin, pMax]; clamp floating-point epsilon noise.
   const impermanentLossUsd = Math.abs(rawIl) < EPSILON ? 0 : rawIl > 0 && rawIl < 1e-8 ? 0 : rawIl;
   const impermanentLossPct = hodlValue > 0 ? (impermanentLossUsd / hodlValue) * 100 : 0;
 
@@ -176,14 +148,6 @@ export function evaluatePositionAtPrice({ L, x0, y0, pMin, pMax, fullRange = fal
   };
 }
 
-/**
- * Normalize CoinGecko/array/object OHLCV candles and sort chronologically ascending by timestamp.
- * Input formats supported:
- *  - [ts, open, high, low, close, volumeUsd]
- *  - { ts, open, high, low, close, volumeUsd }
- *
- * @param {Array} candles
- */
 export function normalizeCandles(candles) {
   if (!Array.isArray(candles) || candles.length === 0) {
     throw new RangeError("candles must be a non-empty array");
@@ -228,9 +192,6 @@ export function normalizeCandles(candles) {
   return sorted;
 }
 
-/**
- * Compute fraction of candle [low, high] overlapping [pMin, pMax].
- */
 export function computeCandleInRangeFraction(candle, pMin, pMax, fullRange = false) {
   if (fullRange) return 1;
   const { low, high, close } = candle;
@@ -244,9 +205,6 @@ export function computeCandleInRangeFraction(candle, pMin, pMax, fullRange = fal
   return Math.max(0, Math.min(1, (overlapHigh - overlapLow) / (high - low)));
 }
 
-/**
- * Compute annualized realized volatility (%) from hourly log returns.
- */
 export function computeRealizedVolAnnualizedPct(sortedCandles) {
   if (sortedCandles.length < 2) return 0;
   const returns = [];
@@ -266,20 +224,8 @@ export function computeRealizedVolAnnualizedPct(sortedCandles) {
 }
 
 /**
- * Run exact candle-by-candle real-history CLMM backtest.
- *
- * @param {{
- *   candles: Array,
- *   depositUsd: number,
- *   pMin?: number,
- *   pMax?: number,
- *   rangePct?: number,
- *   fullRange?: boolean,
- *   feeTierPct?: number,
- *   poolTvlUsd?: number,
- *   rebalanceCostUsd?: number,
- *   includeSeries?: boolean
- * }} params
+ * Run exact candle-by-candle real-history CLMM backtest with protocol fee cuts
+ * and CLMM peer active-liquidity dilution.
  */
 export function backtestPosition({
   candles,
@@ -289,6 +235,9 @@ export function backtestPosition({
   rangePct,
   fullRange = false,
   feeTierPct = 0.25,
+  protocolFeeSharePct = 0,
+  isClmm = true,
+  poolActiveConcentration,
   poolTvlUsd = 1000000,
   rebalanceCostUsd = 0,
   includeSeries = true
@@ -297,6 +246,18 @@ export function backtestPosition({
   const p0 = sorted[0].open;
   const safeTvl = Number.isFinite(poolTvlUsd) && poolTvlUsd > 0 ? poolTvlUsd : 1000000;
   const safeFeePct = Number.isFinite(feeTierPct) && feeTierPct >= 0 ? feeTierPct : 0.25;
+  const safeProtocolCutPct =
+    Number.isFinite(protocolFeeSharePct) && protocolFeeSharePct >= 0 && protocolFeeSharePct < 100
+      ? protocolFeeSharePct
+      : 0;
+  const lpNetFeePct = safeFeePct * (1 - safeProtocolCutPct / 100);
+
+  const resolvedIsClmm = isClmm !== false;
+  const defaultPeerConc = resolvedIsClmm ? DEFAULT_CLMM_PEER_CONCENTRATION : 1.0;
+  const safePoolActiveConc = Number.isFinite(poolActiveConcentration)
+    ? Math.min(15.0, Math.max(1.0, poolActiveConcentration))
+    : defaultPeerConc;
+
   const safeRebalanceCost =
     Number.isFinite(rebalanceCostUsd) && rebalanceCostUsd >= 0 ? rebalanceCostUsd : 0;
 
@@ -316,8 +277,12 @@ export function backtestPosition({
     fullRange
   });
 
-  const denomTvl = safeTvl + depositUsd * pos.concentrationCap;
-  const effectivePoolShare = Math.min(0.95, (depositUsd * pos.concentrationCap) / denomTvl);
+  const denomEffectiveLiquidity =
+    safeTvl * safePoolActiveConc + depositUsd * pos.concentrationCap;
+  const effectivePoolShare = Math.min(
+    0.95,
+    (depositUsd * pos.concentrationCap) / denomEffectiveLiquidity
+  );
 
   let cumulativeFeesUsd = 0;
   let inRangeFractionSum = 0;
@@ -342,7 +307,7 @@ export function backtestPosition({
     totalVolumeUsd += candle.volumeUsd;
 
     const hourlyFeesUsd =
-      candle.volumeUsd * (safeFeePct / 100) * effectivePoolShare * inRangeFraction;
+      candle.volumeUsd * (lpNetFeePct / 100) * effectivePoolShare * inRangeFraction;
     cumulativeFeesUsd += hourlyFeesUsd;
 
     const evalAtClose = evaluatePositionAtPrice({
@@ -418,7 +383,7 @@ export function backtestPosition({
   let breakevenDailyVolumeToTvlRatio = 0;
   if (ilPlusRebalance > 0) {
     const denom =
-      safeTvl * days * (safeFeePct / 100) * effectivePoolShare * timeInRangeRatio;
+      safeTvl * days * (lpNetFeePct / 100) * effectivePoolShare * timeInRangeRatio;
     breakevenDailyVolumeToTvlRatio = denom > 0 ? ilPlusRebalance / denom : null;
   }
 
@@ -441,7 +406,11 @@ export function backtestPosition({
       pMin: pos.fullRange ? 0 : cleanRound(pos.pMin, 8),
       pMax: pos.fullRange ? null : cleanRound(pos.pMax, 8),
       fullRange: pos.fullRange,
-      feeTierPct: safeFeePct,
+      feeTierPct: cleanRound(safeFeePct, 6),
+      protocolFeeSharePct: cleanRound(safeProtocolCutPct, 4),
+      lpNetFeePct: cleanRound(lpNetFeePct, 6),
+      isClmm: resolvedIsClmm,
+      poolActiveConcentration: cleanRound(safePoolActiveConc, 2),
       poolTvlUsd: cleanRound(safeTvl, 2),
       rebalanceCostUsd: cleanRound(safeRebalanceCost, 2),
       hoursAnalyzed: hours,
@@ -485,19 +454,24 @@ export function backtestPosition({
     },
     assumptions: {
       feeModel:
-        "hourlyFees = candleVolumeUsd * (feeTierPct/100) * effectivePoolShare * inRangeFraction",
+        "hourlyFees = candleVolumeUsd * (lpNetFeePct/100) * effectivePoolShare * inRangeFraction",
+      lpNetFeeFormula: "lpNetFeePct = feeTierPct * (1 - protocolFeeSharePct/100)",
       effectivePoolShareFormula:
-        "min(0.95, (depositUsd * min(M, 20)) / (poolTvlUsd + depositUsd * min(M, 20)))",
+        "min(0.95, (depositUsd * min(M, 20)) / (poolTvlUsd * poolActiveConcentration + depositUsd * min(M, 20)))",
       concentrationCapMax: MAX_CONCENTRATION_CAP,
       rawConcentrationMultiplier: cleanRound(pos.concentrationMultiplier, 4),
       appliedConcentrationMultiplier: cleanRound(pos.concentrationCap, 4),
-      feeTierPct: safeFeePct,
+      feeTierPct: cleanRound(safeFeePct, 6),
+      protocolFeeSharePct: cleanRound(safeProtocolCutPct, 4),
+      lpNetFeePct: cleanRound(lpNetFeePct, 6),
+      isClmm: resolvedIsClmm,
+      poolActiveConcentration: cleanRound(safePoolActiveConc, 2),
       poolTvlUsdAssumedConstant: cleanRound(safeTvl, 2),
       rebalanceCostUsd: cleanRound(safeRebalanceCost, 2),
       quotesInUsd: true,
       noFeeCompounding: true,
       note:
-        "Concentration multiplier M = L_conc / L_full is capped at 20x for pool-share fee capture because existing CLMM TVL is itself partially concentrated; IL is evaluated strictly at hourly candle close."
+        "Applies on-chain decoded pool fee tier and protocol fee cut, plus peer CLMM active-liquidity concentration dilution (default 4.0x for CLMM pools, 1.0x for full-range AMMs). IL is evaluated strictly at hourly candle close."
     },
     series: includeSeries ? series : undefined
   };
@@ -510,6 +484,9 @@ export function compareRangePresets({
   candles,
   depositUsd = 10000,
   feeTierPct = 0.25,
+  protocolFeeSharePct = 0,
+  isClmm = true,
+  poolActiveConcentration,
   poolTvlUsd = 1000000,
   rebalanceCostUsd = 0
 }) {
@@ -527,6 +504,9 @@ export function compareRangePresets({
       rangePct: preset.rangePct ?? undefined,
       fullRange: preset.fullRange,
       feeTierPct,
+      protocolFeeSharePct,
+      isClmm,
+      poolActiveConcentration,
       poolTvlUsd,
       rebalanceCostUsd,
       includeSeries: false

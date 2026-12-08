@@ -1,5 +1,5 @@
 /**
- * Solana On-Chain Pool Program Verifier & Devnet SPL Memo v2 Transaction Builder
+ * Solana On-Chain Pool Program Verifier, Fee Decoder & Devnet SPL Memo v2 Transaction Builder
  * AlphaRail Studio — RangeMath
  */
 
@@ -13,13 +13,22 @@ export const DEVNET_RPC_URL =
 export const SPL_MEMO_V2_PROGRAM_ID =
   "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 
+export const ORCA_WHIRLPOOL_PROGRAM =
+  "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
+export const METEORA_DLMM_PROGRAM =
+  "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+export const RAYDIUM_CLMM_PROGRAM =
+  "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+export const RAYDIUM_AMMV4_PROGRAM =
+  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8";
+
 export const SOLANA_DEX_PROGRAMS = {
-  CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: {
+  [RAYDIUM_CLMM_PROGRAM]: {
     name: "Raydium CLMM",
     dexId: "raydium-clmm",
     concentrated: true
   },
-  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8": {
+  [RAYDIUM_AMMV4_PROGRAM]: {
     name: "Raydium AMM v4",
     dexId: "raydium",
     concentrated: false
@@ -29,12 +38,12 @@ export const SOLANA_DEX_PROGRAMS = {
     dexId: "raydium-cpmm",
     concentrated: false
   },
-  whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: {
+  [ORCA_WHIRLPOOL_PROGRAM]: {
     name: "Orca Whirlpool",
     dexId: "orca",
     concentrated: true
   },
-  LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo: {
+  [METEORA_DLMM_PROGRAM]: {
     name: "Meteora DLMM",
     dexId: "meteora",
     concentrated: true
@@ -64,6 +73,7 @@ const BASE58_MAP = new Map(
 
 const ACCOUNT_CACHE_TTL_MS = 5 * 60 * 1000;
 const accountCache = new Map();
+const ammConfigCache = new Map(); // Permanent cache per Raydium CLMM AmmConfig pubkey
 
 export class ValidationError extends Error {
   constructor(message) {
@@ -73,11 +83,6 @@ export class ValidationError extends Error {
   }
 }
 
-/**
- * Decode a Base58 string to Uint8Array. Throws ValidationError on invalid chars.
- * @param {string} input
- * @returns {Uint8Array}
- */
 export function decodeBase58(input) {
   if (typeof input !== "string" || input.length === 0) {
     throw new ValidationError("Base58 string must be non-empty");
@@ -104,22 +109,16 @@ export function decodeBase58(input) {
   while (leadingZeros < input.length && input[leadingZeros] === "1") {
     leadingZeros++;
   }
-  const result = new Uint8Array(leadingZeros + bytes.length - (bytes.length === 1 && bytes[0] === 0 ? 1 : 0));
-  // Handle pure "1"s or non-zero tail carefully
   if (bytes.length === 1 && bytes[0] === 0) {
     return new Uint8Array(leadingZeros);
   }
+  const result = new Uint8Array(leadingZeros + bytes.length);
   for (let k = 0; k < bytes.length; k++) {
     result[result.length - 1 - k] = bytes[k];
   }
   return result;
 }
 
-/**
- * Encode Uint8Array into Base58 string.
- * @param {Uint8Array} bytes
- * @returns {string}
- */
 export function encodeBase58(bytes) {
   if (!(bytes instanceof Uint8Array)) {
     throw new TypeError("encodeBase58 expects Uint8Array");
@@ -148,11 +147,6 @@ export function encodeBase58(bytes) {
   return out;
 }
 
-/**
- * Check if a string is a valid 32-byte Solana Base58 public key.
- * @param {unknown} addr
- * @returns {boolean}
- */
 export function isValidSolanaPubkey(addr) {
   if (typeof addr !== "string" || addr.length < 32 || addr.length > 44) {
     return false;
@@ -191,6 +185,123 @@ function concatBytes(parts) {
   return out;
 }
 
+/**
+ * Pure decoder for Solana DEX on-chain fee tiers & protocol fee cuts.
+ * Supports Orca Whirlpool, Meteora DLMM, Raydium CLMM (via AmmConfig), and Raydium AMM v4.
+ *
+ * @param {{
+ *   ownerProgram: string | null,
+ *   dataBuffer?: Buffer | null,
+ *   ammConfigBuffer?: Buffer | null,
+ *   ammConfigAddress?: string | null
+ * }} params
+ */
+export function decodeOnChainPoolFees({
+  ownerProgram,
+  dataBuffer = null,
+  ammConfigBuffer = null,
+  ammConfigAddress = null
+}) {
+  if (!ownerProgram) return null;
+
+  // 1. Orca Whirlpool (653 bytes)
+  if (
+    ownerProgram === ORCA_WHIRLPOOL_PROGRAM &&
+    dataBuffer &&
+    dataBuffer.length >= 653
+  ) {
+    const tickSpacing = dataBuffer.readUInt16LE(41);
+    const feeRateRaw = dataBuffer.readUInt16LE(45);
+    const protocolFeeRateRaw = dataBuffer.readUInt16LE(47);
+    const feeTierPct = Number((feeRateRaw / 10000).toFixed(6));
+    const protocolFeeSharePct = Number((protocolFeeRateRaw / 100).toFixed(4));
+    return {
+      feeTierPct,
+      protocolFeeSharePct,
+      tickSpacing,
+      feeTierSource: "onchain-orca-whirlpool",
+      isClmm: true
+    };
+  }
+
+  // 2. Meteora DLMM (904 bytes)
+  if (
+    ownerProgram === METEORA_DLMM_PROGRAM &&
+    dataBuffer &&
+    dataBuffer.length >= 904
+  ) {
+    const baseFactor = dataBuffer.readUInt16LE(8);
+    const protocolShareRaw = dataBuffer.readUInt16LE(32);
+    const binStep = dataBuffer.readUInt16LE(80);
+    const feeTierPct = Number(((baseFactor * binStep) / 1e6).toFixed(6));
+    const protocolFeeSharePct = Number((protocolShareRaw / 100).toFixed(4));
+    return {
+      feeTierPct,
+      protocolFeeSharePct,
+      binStep,
+      baseFactor,
+      feeTierSource: "onchain-meteora-dlmm",
+      isClmm: true
+    };
+  }
+
+  // 3. Raydium CLMM (1544 bytes + 117-byte AmmConfig)
+  if (
+    ownerProgram === RAYDIUM_CLMM_PROGRAM &&
+    dataBuffer &&
+    dataBuffer.length >= 1544 &&
+    ammConfigBuffer &&
+    ammConfigBuffer.length >= 57
+  ) {
+    const protocolFeeRateRaw = ammConfigBuffer.readUInt32LE(43);
+    const tradeFeeRateRaw = ammConfigBuffer.readUInt32LE(47);
+    const tickSpacing = ammConfigBuffer.readUInt16LE(51);
+    const fundFeeRateRaw = ammConfigBuffer.readUInt32LE(53);
+    const feeTierPct = Number((tradeFeeRateRaw / 10000).toFixed(6));
+    const protocolFeeSharePct = Number((protocolFeeRateRaw / 10000).toFixed(4));
+    const fundFeeSharePct = Number((fundFeeRateRaw / 10000).toFixed(4));
+    return {
+      feeTierPct,
+      protocolFeeSharePct,
+      fundFeeSharePct,
+      tickSpacing,
+      ammConfigAddress,
+      feeTierSource: "onchain-raydium-clmm",
+      isClmm: true
+    };
+  }
+
+  // 4. Raydium AMM v4 (constant-product x*y=k)
+  if (ownerProgram === RAYDIUM_AMMV4_PROGRAM) {
+    return {
+      feeTierPct: 0.25,
+      protocolFeeSharePct: 12,
+      feeTierSource: "onchain-raydium-ammv4",
+      isClmm: false
+    };
+  }
+
+  const known = SOLANA_DEX_PROGRAMS[ownerProgram];
+  if (known) {
+    return {
+      feeTierPct: null,
+      protocolFeeSharePct: null,
+      feeTierSource: null,
+      isClmm: known.concentrated
+    };
+  }
+
+  return null;
+}
+
+function decodeAccountBuffer(value) {
+  if (!value?.data) return null;
+  if (Array.isArray(value.data) && typeof value.data[0] === "string") {
+    return Buffer.from(value.data[0], "base64");
+  }
+  return null;
+}
+
 async function rpcPost(url, method, params, timeoutMs = 6000) {
   const start = Date.now();
   const controller = new AbortController();
@@ -216,7 +327,51 @@ async function rpcPost(url, method, params, timeoutMs = 6000) {
   }
 }
 
-function interpretAccountInfo(poolAddress, value, rpcSlot, latencyMs, cached = false) {
+async function fetchAmmConfigsBatch(configKeys, fetchImpl = null) {
+  const unique = Array.from(new Set(configKeys.filter(isValidSolanaPubkey)));
+  const missing = unique.filter((k) => !ammConfigCache.has(k));
+  if (missing.length > 0) {
+    try {
+      const result = fetchImpl
+        ? (
+            await (
+              await fetchImpl(MAINNET_RPC_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method: "getMultipleAccounts",
+                  params: [missing, { encoding: "base64" }]
+                })
+              })
+            ).json()
+          ).result
+        : (
+            await rpcPost(MAINNET_RPC_URL, "getMultipleAccounts", [
+              missing,
+              { encoding: "base64" }
+            ])
+          ).result;
+      const values = result?.value || [];
+      missing.forEach((key, idx) => {
+        const buf = decodeAccountBuffer(values[idx]);
+        if (buf) ammConfigCache.set(key, buf);
+      });
+    } catch {
+      // Leave uncached on transient error
+    }
+  }
+}
+
+function interpretAccountInfo(
+  poolAddress,
+  value,
+  rpcSlot,
+  latencyMs,
+  cached = false,
+  ammConfigLookup = ammConfigCache
+) {
   if (!value) {
     return {
       poolAddress,
@@ -225,6 +380,10 @@ function interpretAccountInfo(poolAddress, value, rpcSlot, latencyMs, cached = f
       ownerProgram: null,
       dexProgramName: null,
       concentrated: null,
+      isClmm: null,
+      feeTierPct: null,
+      protocolFeeSharePct: null,
+      feeTierSource: null,
       lamports: 0,
       dataSizeBytes: 0,
       rpcSlot: rpcSlot ?? null,
@@ -234,16 +393,56 @@ function interpretAccountInfo(poolAddress, value, rpcSlot, latencyMs, cached = f
   }
   const ownerProgram = value.owner || null;
   const known = ownerProgram ? SOLANA_DEX_PROGRAMS[ownerProgram] || null : null;
+  const dataBuffer = decodeAccountBuffer(value);
+
+  let ammConfigAddress = null;
+  let ammConfigBuffer = null;
+  if (
+    ownerProgram === RAYDIUM_CLMM_PROGRAM &&
+    dataBuffer &&
+    dataBuffer.length >= 41
+  ) {
+    ammConfigAddress = encodeBase58(dataBuffer.subarray(9, 41));
+    ammConfigBuffer = ammConfigLookup.get(ammConfigAddress) || null;
+  }
+
+  const decodedFees = decodeOnChainPoolFees({
+    ownerProgram,
+    dataBuffer,
+    ammConfigBuffer,
+    ammConfigAddress
+  });
+
+  const isClmm = decodedFees?.isClmm ?? (known ? known.concentrated : null);
+  const feeTierPct = decodedFees?.feeTierPct ?? null;
+  const protocolFeeSharePct = decodedFees?.protocolFeeSharePct ?? null;
+  const lpNetFeePct =
+    feeTierPct !== null && protocolFeeSharePct !== null
+      ? Number((feeTierPct * (1 - protocolFeeSharePct / 100)).toFixed(6))
+      : feeTierPct;
+
   return {
     poolAddress,
     verifiedOnChain: Boolean(ownerProgram),
     exists: true,
     ownerProgram,
-    dexProgramName: known ? known.name : ownerProgram ? `Unknown Program (${ownerProgram.slice(0, 8)}...)` : null,
+    dexProgramName: known
+      ? known.name
+      : ownerProgram
+        ? `Unknown Program (${ownerProgram.slice(0, 8)}...)`
+        : null,
     dexProgramId: known ? known.dexId : null,
     concentrated: known ? known.concentrated : null,
+    isClmm,
+    feeTierPct,
+    protocolFeeSharePct,
+    lpNetFeePct,
+    feeTierSource: decodedFees?.feeTierSource ?? null,
+    tickSpacing: decodedFees?.tickSpacing ?? null,
+    binStep: decodedFees?.binStep ?? null,
+    ammConfigAddress: decodedFees?.ammConfigAddress ?? ammConfigAddress,
     lamports: Number(value.lamports || 0),
-    dataSizeBytes: Number(value.space || 0),
+    dataSizeBytes: Number(value.space || dataBuffer?.length || 0),
     rpcSlot: rpcSlot ?? null,
     rpcLatencyMs: latencyMs,
     cached
@@ -251,12 +450,14 @@ function interpretAccountInfo(poolAddress, value, rpcSlot, latencyMs, cached = f
 }
 
 /**
- * Verify a single Solana pool address exists on Mainnet and identify its DEX program owner.
- * Cached for 5 minutes.
+ * Verify a single Solana pool address exists on Mainnet, identify its DEX program owner,
+ * and decode exact on-chain fee tier & protocol fee cut. Cached for 5 minutes.
  */
 export async function verifySolanaPoolOnChain(poolAddress, { fetchImpl } = {}) {
   if (!isValidSolanaPubkey(poolAddress)) {
-    throw new ValidationError("Invalid Solana pool address (must be 32-byte Base58)");
+    throw new ValidationError(
+      "Invalid Solana pool address (must be 32-byte Base58)"
+    );
   }
 
   const now = Date.now();
@@ -276,7 +477,7 @@ export async function verifySolanaPoolOnChain(poolAddress, { fetchImpl } = {}) {
               jsonrpc: "2.0",
               id: 1,
               method: "getAccountInfo",
-              params: [poolAddress, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }]
+              params: [poolAddress, { encoding: "base64" }]
             })
           });
           const j = await r.json();
@@ -285,18 +486,32 @@ export async function verifySolanaPoolOnChain(poolAddress, { fetchImpl } = {}) {
       : () =>
           rpcPost(MAINNET_RPC_URL, "getAccountInfo", [
             poolAddress,
-            { encoding: "base64", dataSlice: { offset: 0, length: 0 } }
+            { encoding: "base64" }
           ]);
 
     const { result, latencyMs } = await caller();
+    const val = result?.value || null;
+    const buf = decodeAccountBuffer(val);
+    if (
+      val?.owner === RAYDIUM_CLMM_PROGRAM &&
+      buf &&
+      buf.length >= 41
+    ) {
+      const cfgAddr = encodeBase58(buf.subarray(9, 41));
+      await fetchAmmConfigsBatch([cfgAddr], fetchImpl);
+    }
+
     const record = interpretAccountInfo(
       poolAddress,
-      result?.value || null,
+      val,
       result?.context?.slot,
       latencyMs,
       false
     );
-    accountCache.set(poolAddress, { data: record, expiresAt: now + ACCOUNT_CACHE_TTL_MS });
+    accountCache.set(poolAddress, {
+      data: record,
+      expiresAt: now + ACCOUNT_CACHE_TTL_MS
+    });
     return record;
   } catch (err) {
     return {
@@ -306,6 +521,10 @@ export async function verifySolanaPoolOnChain(poolAddress, { fetchImpl } = {}) {
       ownerProgram: null,
       dexProgramName: null,
       concentrated: null,
+      isClmm: null,
+      feeTierPct: null,
+      protocolFeeSharePct: null,
+      feeTierSource: null,
       lamports: null,
       dataSizeBytes: null,
       rpcSlot: null,
@@ -317,7 +536,7 @@ export async function verifySolanaPoolOnChain(poolAddress, { fetchImpl } = {}) {
 }
 
 /**
- * Batch-verify multiple pool addresses in 1-2 Solana Mainnet RPC calls using getMultipleAccounts.
+ * Batch-verify multiple pool addresses and decode their exact on-chain fee tiers & protocol cuts.
  */
 export async function verifySolanaPoolsBatch(poolAddresses) {
   const unique = Array.from(new Set(poolAddresses.filter(isValidSolanaPubkey)));
@@ -334,18 +553,41 @@ export async function verifySolanaPoolsBatch(poolAddresses) {
     }
   }
 
-  for (let i = 0; i < missing.length; i += 50) {
-    const chunk = missing.slice(i, i + 50);
+  for (let i = 0; i < missing.length; i += 25) {
+    const chunk = missing.slice(i, i + 25);
     try {
-      const { result, latencyMs } = await rpcPost(MAINNET_RPC_URL, "getMultipleAccounts", [
-        chunk,
-        { encoding: "base64", dataSlice: { offset: 0, length: 0 } }
-      ]);
+      const { result, latencyMs } = await rpcPost(
+        MAINNET_RPC_URL,
+        "getMultipleAccounts",
+        [chunk, { encoding: "base64" }]
+      );
       const values = result?.value || [];
       const slot = result?.context?.slot;
+
+      // Batch-fetch any Raydium CLMM AmmConfigs in one extra call
+      const rayConfigs = [];
+      values.forEach((v) => {
+        const buf = decodeAccountBuffer(v);
+        if (v?.owner === RAYDIUM_CLMM_PROGRAM && buf && buf.length >= 41) {
+          rayConfigs.push(encodeBase58(buf.subarray(9, 41)));
+        }
+      });
+      if (rayConfigs.length > 0) {
+        await fetchAmmConfigsBatch(rayConfigs);
+      }
+
       chunk.forEach((addr, idx) => {
-        const record = interpretAccountInfo(addr, values[idx] || null, slot, latencyMs, false);
-        accountCache.set(addr, { data: record, expiresAt: Date.now() + ACCOUNT_CACHE_TTL_MS });
+        const record = interpretAccountInfo(
+          addr,
+          values[idx] || null,
+          slot,
+          latencyMs,
+          false
+        );
+        accountCache.set(addr, {
+          data: record,
+          expiresAt: Date.now() + ACCOUNT_CACHE_TTL_MS
+        });
         out.set(addr, record);
       });
     } catch (err) {
@@ -356,6 +598,10 @@ export async function verifySolanaPoolsBatch(poolAddresses) {
           exists: null,
           ownerProgram: null,
           dexProgramName: null,
+          isClmm: null,
+          feeTierPct: null,
+          protocolFeeSharePct: null,
+          feeTierSource: null,
           error: err.message
         });
       }
@@ -367,14 +613,6 @@ export async function verifySolanaPoolsBatch(poolAddresses) {
 
 /**
  * Build a real unsigned legacy Solana Devnet transaction invoking SPL Memo v2.
- * Pure JS (zero external dependencies). Strictly validates Base58 pubkey.
- *
- * @param {{
- *   account: string,
- *   memoText: string,
- *   blockhashOverride?: string,
- *   lastValidBlockHeightOverride?: number
- * }} params
  */
 export async function buildDecisionMemoTx({
   account,
@@ -425,8 +663,6 @@ export async function buildDecisionMemoTx({
     throw new Error("Invalid blockhash length from RPC");
   }
 
-  // Legacy Message:
-  // Header: [numRequiredSignatures=1, numReadonlySignedAccounts=0, numReadonlyUnsignedAccounts=1]
   const header = Uint8Array.from([1, 0, 1]);
   const accountKeys = concatBytes([
     encodeCompactU16(2),
@@ -434,17 +670,15 @@ export async function buildDecisionMemoTx({
     memoProgramPubkey
   ]);
   const instructions = concatBytes([
-    encodeCompactU16(1), // 1 instruction
-    Uint8Array.from([1]), // programIdIndex = 1 (MemoSq4...)
-    encodeCompactU16(1), // 1 account index
-    Uint8Array.from([0]), // account 0 = signer/payer
+    encodeCompactU16(1),
+    Uint8Array.from([1]),
+    encodeCompactU16(1),
+    Uint8Array.from([0]),
     encodeCompactU16(memoBytes.length),
     memoBytes
   ]);
 
   const message = concatBytes([header, accountKeys, blockhashBytes, instructions]);
-
-  // Legacy Transaction wire format: compact_u16(1) + 64-byte zero signature + message
   const emptySig = new Uint8Array(64);
   const txBytes = concatBytes([encodeCompactU16(1), emptySig, message]);
   const txBase64 = Buffer.from(txBytes).toString("base64");
@@ -464,13 +698,15 @@ export async function buildDecisionMemoTx({
   };
 }
 
-/**
- * Live RPC probes for Mainnet + Devnet health telemetry (/api/judge-trace).
- */
 export async function probeSolanaRpcs() {
   const [mainnetRes, devnetRes] = await Promise.allSettled([
     rpcPost(MAINNET_RPC_URL, "getSlot", [{ commitment: "confirmed" }], 4500),
-    rpcPost(DEVNET_RPC_URL, "getLatestBlockhash", [{ commitment: "finalized" }], 4500)
+    rpcPost(
+      DEVNET_RPC_URL,
+      "getLatestBlockhash",
+      [{ commitment: "finalized" }],
+      4500
+    )
   ]);
 
   return {
@@ -507,4 +743,5 @@ export async function probeSolanaRpcs() {
 
 export function clearSolanaCacheForTests() {
   accountCache.clear();
+  ammConfigCache.clear();
 }

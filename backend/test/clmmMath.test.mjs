@@ -266,3 +266,42 @@ test("12. compareRangePresets returns all 4 presets & descending candle order pr
     ["tight-5", "balanced-15", "wide-35", "full-range"]
   );
 });
+
+test("13b. Protocol fee cut and CLMM peer active-liquidity dilution reduce fee capture accurately", () => {
+  const baseTs = 1796000000;
+  const candles = Array.from({ length: 24 }, (_, i) => [
+    baseTs + i * 3600,
+    100,
+    102,
+    98,
+    100,
+    1_000_000
+  ]);
+
+  const rawAmm = backtestPosition({
+    candles,
+    depositUsd: 10000,
+    rangePct: 15,
+    feeTierPct: 0.04,
+    protocolFeeSharePct: 0,
+    isClmm: false,
+    poolTvlUsd: 10_000_000
+  });
+
+  const clmmWithCut = backtestPosition({
+    candles,
+    depositUsd: 10000,
+    rangePct: 15,
+    feeTierPct: 0.04,
+    protocolFeeSharePct: 13,
+    isClmm: true,
+    poolActiveConcentration: 4.0,
+    poolTvlUsd: 10_000_000
+  });
+
+  assert.equal(rawAmm.config.poolActiveConcentration, 1);
+  assert.equal(clmmWithCut.config.poolActiveConcentration, 4);
+  assert.ok(Math.abs(clmmWithCut.config.lpNetFeePct - 0.0348) < 1e-6);
+  // With 4x peer dilution and 13% protocol cut, fees must be ~4.6x lower
+  assert.ok(clmmWithCut.summary.totalFeesUsd < rawAmm.summary.totalFeesUsd / 4);
+});
