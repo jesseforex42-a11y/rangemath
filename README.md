@@ -16,7 +16,7 @@
 | **Live Judge Trace (CoinGecko + Mainnet + Devnet)** | https://rangemath-api-814530091538.us-west1.run.app/api/judge-trace |
 | **Live Cross-DEX SOL Pools (On-Chain Fee Bytes)** | https://rangemath-api-814530091538.us-west1.run.app/api/token/So11111111111111111111111111111111111111112/pools |
 | **Live 168h Orca SOL/USDC Backtest (`±15%`)** | https://rangemath-api-814530091538.us-west1.run.app/api/pool/Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE/backtest?deposit=10000&rangePct=15 |
-| **1080p Narrated Live Walkthrough Video** | [`docs/rangemath_demo_1080p.mp4`](docs/rangemath_demo_1080p.mp4) ([Direct Pages Stream](https://jesseforex42-a11y.github.io/rangemath/rangemath_demo_1080p.mp4)) |
+| **1080p Narrated Live Walkthrough Video** | **YouTube HD:** https://youtu.be/ldX2n1sIQWY · [`docs/rangemath_demo_1080p.mp4`](docs/rangemath_demo_1080p.mp4) ([Direct Pages Stream](https://jesseforex42-a11y.github.io/rangemath/rangemath_demo_1080p.mp4)) |
 | **Automated Test Suite (`node --test`)** | **29 / 29 PASS** (Exact CLMM IL Math, On-Chain DEX Byte Decoders, CoinGecko SWR Cache, SPL Memo v2 & Live RPC Smoke) |
 
 ---
